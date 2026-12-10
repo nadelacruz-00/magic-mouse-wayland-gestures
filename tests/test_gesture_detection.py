@@ -1,6 +1,8 @@
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 import magic_mouse_gestures as gestures
 
 
@@ -74,12 +76,15 @@ def test_v17_sysfs_bitmap_detects_middle_click_capability():
     assert not gestures.capability_bitmap_has_code("30001 0 0 0 0", gestures.BTN_MIDDLE_CODE)
 
 
-def test_v17_physical_middle_click_check_ignores_virtual_devices(tmp_path: Path):
+@pytest.mark.parametrize("vendor,product", [("004c", "0269"), ("004c", "0323")])
+def test_v17_physical_middle_click_check_ignores_virtual_devices(
+    tmp_path: Path, vendor: str, product: str
+):
     physical = tmp_path / "event30" / "device"
     physical.mkdir(parents=True)
     (physical / "id").mkdir()
-    (physical / "id" / "vendor").write_text("004c\n", encoding="ascii")
-    (physical / "id" / "product").write_text("0269\n", encoding="ascii")
+    (physical / "id" / "vendor").write_text(f"{vendor}\n", encoding="ascii")
+    (physical / "id" / "product").write_text(f"{product}\n", encoding="ascii")
     (physical / "capabilities").mkdir()
     (physical / "capabilities" / "key").write_text("70001 0 0 0 0\n", encoding="ascii")
 
@@ -127,6 +132,8 @@ def test_v27_v28_never_targets_generic_mouse_or_world_writable_hidraw():
     ).read_text(encoding="utf-8")
 
     assert "Magic Mouse" in install_script
+    assert "Modalias: bluetooth:v004Cp(0269|0323)" in install_script
+    assert "/Magic Mouse/" not in install_script
     assert "devices Connected" not in install_script
     assert 'MODE="0666"' not in rules
     assert 'TAG+="uaccess"' in rules
@@ -203,12 +210,73 @@ def test_v32_services_apply_hardening_without_private_devices():
     for setting in (
         "NoNewPrivileges=true",
         "ProtectSystem=strict",
-        "ProtectHome=true",
         "ProtectKernelTunables=true",
         "MemoryDenyWriteExecute=true",
     ):
         assert setting in services
+    # ProtectHome=true also hides /run/user, where the ydotool socket lives:
+    # ydotoold then fails with "failed to bind socket: Permission denied".
+    settings = [line.strip() for line in services.splitlines() if not line.startswith("#")]
+    assert "ProtectHome=true" not in settings
+    assert settings.count("ProtectHome=read-only") == 2
+    ydotool_service = (
+        repo_root / "systemd" / "magic-mouse-wayland-gestures-ydotool.service"
+    ).read_text(encoding="utf-8")
+    assert "ReadWritePaths=%t" in ydotool_service
     assert "PrivateDevices=true" not in services
     # Ubuntu's unprivileged user manager cannot apply this setting and exits
     # with 218/CAPABILITIES before either process starts.
     assert "ProtectKernelModules=true" not in services
+
+
+def test_v41_install_requires_loaded_driver_before_any_change():
+    repo_root = Path(__file__).resolve().parents[1]
+    install_script = (repo_root / "install.sh").read_text(encoding="utf-8")
+
+    modprobe_index = install_script.index("sudo modprobe hid_magicmouse")
+    error_index = install_script.index("install the module first: kernel/build-module.sh")
+    first_change_index = install_script.index('sudo install -m 0644 "$SCRIPT_DIR/udev/')
+    kernel_change_index = install_script.index("write_parameter scroll_acceleration 0")
+
+    assert install_script.index("sudo -v") < modprobe_index
+    assert modprobe_index < error_index < first_change_index < kernel_change_index
+    # The second absence check must stop the installer, not skip kernel steps.
+    check = install_script[modprobe_index:first_change_index]
+    assert check.count("if [[ ! -d /sys/module/hid_magicmouse/parameters ]]") == 1
+    assert "exit 1" in check
+    # Rollback and exact Bluetooth reprobe stay intact.
+    assert "trap 'rollback $?' ERR" in install_script
+    assert "Modalias: bluetooth:v004Cp(0269|0323)" in install_script
+    assert 'ORIGINAL_SCROLL="$(</sys/module/hid_magicmouse/parameters/' in install_script
+
+
+def test_v41_rules_cover_magic_mouse_2_and_usb_c_ids():
+    repo_root = Path(__file__).resolve().parents[1]
+    rules = (
+        repo_root / "udev" / "70-magic-mouse-wayland-gestures.rules"
+    ).read_text(encoding="utf-8")
+
+    for kernels in ("0005:004C:0269.*", "0005:004C:0323.*", "0003:05AC:0323.*"):
+        line = next(
+            line for line in rules.splitlines() if f'KERNELS=="{kernels}"' in line
+        )
+        assert 'MODE="0660"' in line
+        assert 'TAG+="uaccess"' in line
+
+
+def test_v29_uninstall_removes_only_the_extension_dropin_file():
+    repo_root = Path(__file__).resolve().parents[1]
+    uninstall_script = (repo_root / "uninstall.sh").read_text(encoding="utf-8")
+
+    assert 'EXTENSION_DROPIN_DIR="$USER_SERVICE_DIR/$SERVICE_NAME.d"' in uninstall_script
+    assert (
+        'EXTENSION_DROPIN_FILE="$EXTENSION_DROPIN_DIR/50-gnome-extension.conf"'
+        in uninstall_script
+    )
+    assert 'unlink "$EXTENSION_DROPIN_FILE"' in uninstall_script
+    assert 'rmdir "$EXTENSION_DROPIN_DIR"' in uninstall_script
+    assert "rm -rf" not in uninstall_script
+    assert "rm -r " not in uninstall_script
+    assert uninstall_script.index('unlink "$EXTENSION_DROPIN_FILE"') < uninstall_script.index(
+        "systemctl --user daemon-reload"
+    )

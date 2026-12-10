@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Magic Mouse 2 Gesture Driver for Linux
+Magic Mouse 2 / USB-C Gesture Driver for Linux
 
 Adds scroll, navigation, native pinch, and native three-finger swipe gestures
-for Apple Magic Mouse 2 on Linux/Wayland while leaving pointer movement and
+for Apple Magic Mouse 2 and Magic Mouse USB-C on Linux/Wayland while leaving pointer movement and
 physical buttons in the kernel driver.
 
 Derived from Breno Perucchi's magic-mouse-gestures project.
@@ -13,6 +13,7 @@ See THIRD_PARTY_NOTICES.md. License: MIT.
 import glob
 import math
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -31,9 +32,21 @@ except ImportError:  # Reported clearly by ScrollEmitter when used.
 
 __version__ = "0.1.0"
 
-# Magic Mouse 2 identifiers
-VENDOR_ID = "004c"
-PRODUCT_ID = "0269"
+# Supported (vendor, product) pairs, as the kernel's hid-magicmouse binds them.
+# Bluetooth uses Apple's Bluetooth vendor ID 004C, USB uses 05AC. The Magic
+# Mouse 2 (Lightning, 0269) and the Magic Mouse USB-C (0323) share the touch
+# report format below.
+SUPPORTED_DEVICES = frozenset({
+    (0x004C, 0x0269),
+    (0x05AC, 0x0269),
+    (0x004C, 0x0323),
+    (0x05AC, 0x0323),
+})
+# Only Bluetooth nodes send touch reports: hid-magicmouse returns early for
+# USB (05AC) and does not turn on multitouch there.
+BLUETOOTH_VENDOR_ID = 0x004C
+TOUCH_REPORT_ID = 0x12
+TOUCH_HEADER_SIZE = 14
 BTN_MIDDLE_CODE = 274
 KEY_LEFT_ALT = 56
 KEY_LEFT = 105
@@ -113,7 +126,36 @@ SCROLL_ACCEL_MAX = max(1.0, get_env_float('SCROLL_ACCEL_MAX', 2.3))
 PINCH_THRESHOLD_MM = max(0.1, get_env_float('PINCH_THRESHOLD_MM', 2.0))
 PINCH_DOMINANCE = max(1.0, get_env_float('PINCH_DOMINANCE', 1.3))
 
-DEBUG = os.environ.get('DEBUG', '').lower() in ('1', 'true', 'yes')
+
+
+def get_env_bool(name: str, default: bool) -> bool:
+    """Get a boolean from an environment variable (1/true/yes, 0/false/no)."""
+    value = os.environ.get(name, '').strip().lower()
+    if value in ('1', 'true', 'yes', 'on'):
+        return True
+    if value in ('0', 'false', 'no', 'off'):
+        return False
+    return default
+
+
+@dataclass(frozen=True)
+class Features:
+    """Gesture switches. One-finger scroll has no switch: the installer turns
+    kernel scroll off, so the mouse would then have no scroll at all."""
+    navigation: bool = True    # two-finger Back/Forward
+    pinch: bool = True         # two-finger pinch zoom
+    three_finger: bool = True  # three-finger GNOME workspace/overview
+    swipe_reverse: bool = False  # swap Back and Forward
+
+
+FEATURES = Features(
+    navigation=get_env_bool('NAVIGATION_ENABLED', True),
+    pinch=get_env_bool('PINCH_ENABLED', True),
+    three_finger=get_env_bool('THREE_FINGER_ENABLED', True),
+    swipe_reverse=get_env_bool('SWIPE_REVERSE', False),
+)
+
+DEBUG = get_env_bool('DEBUG', False)
 
 
 def wrap_delta(new: int, old: int) -> int:
@@ -149,7 +191,7 @@ def physical_middle_click_available(input_root: str = "/sys/class/input") -> boo
                 vendor = vendor_file.read().strip().lower()
             with open(f"{device_path}/id/product", "r", encoding="ascii") as product_file:
                 product = product_file.read().strip().lower()
-            if vendor != VENDOR_ID or product != PRODUCT_ID:
+            if (int(vendor, 16), int(product, 16)) not in SUPPORTED_DEVICES:
                 continue
             with open(f"{device_path}/capabilities/key", "r", encoding="ascii") as key_file:
                 return capability_bitmap_has_code(key_file.read(), BTN_MIDDLE_CODE)
@@ -724,11 +766,19 @@ class GestureEmitter:
         self._swipe_touch_ids = None
         self._swipe_start_positions = {}
 
-    def update_three_finger(self, touches: List[Touch]) -> bool:
-        """Emit or retain ownership of one exactly-three-finger sequence."""
+    def update_three_finger(self, touches: List[Touch], emit: bool = True) -> bool:
+        """Emit or retain ownership of one exactly-three-finger sequence.
+
+        With emit=False the sequence is still owned until every finger lifts,
+        so it cannot turn into pinch or navigation, but nothing is emitted.
+        """
         touch_ids = tuple(sorted(touch.id for touch in touches))
         if self._three_finger_sequence:
-            if len(touches) == 3 and touch_ids == self._swipe_touch_ids:
+            if (
+                self.three_finger_active
+                and len(touches) == 3
+                and touch_ids == self._swipe_touch_ids
+            ):
                 self._write_three_finger_positions(touches, new_contacts=False)
             else:
                 self._end_three_finger()
@@ -740,7 +790,8 @@ class GestureEmitter:
             return False
 
         self._three_finger_sequence = True
-        self._begin_three_finger(touches)
+        if emit:
+            self._begin_three_finger(touches)
         return True
 
     def reset(self) -> None:
@@ -760,24 +811,52 @@ class GestureEmitter:
         self.close()
 
 
-def find_hidraw_device() -> Optional[str]:
-    """
-    Locate the hidraw device for Magic Mouse 2.
+def parse_hid_id(uevent: str) -> Optional[Tuple[int, int]]:
+    """Return (vendor, product) from the HID_ID line of a hidraw uevent."""
+    match = re.search(
+        r'^HID_ID=[0-9A-Fa-f]+:([0-9A-Fa-f]+):([0-9A-Fa-f]+)$', uevent, re.MULTILINE
+    )
+    if not match:
+        return None
+    return int(match.group(1), 16), int(match.group(2), 16)
 
-    Searches /dev/hidraw* devices and checks their vendor/product IDs
-    against known Magic Mouse 2 identifiers.
+
+def list_magic_mouse_hidraw(sysfs_root: str = '/sys/class/hidraw') -> List[Tuple[str, Tuple[int, int]]]:
     """
-    for hidraw in glob.glob('/dev/hidraw*'):
+    Return (device path, (vendor, product)) for each supported Magic Mouse
+    hidraw node, in numeric node order (hidraw2 before hidraw10).
+
+    Reads the exact HID_ID of each hidraw node and matches its vendor and
+    product against SUPPORTED_DEVICES.
+    """
+    matches = []
+    for uevent_path in glob.glob(f'{sysfs_root}/hidraw*/device/uevent'):
         try:
-            sysfs_path = f'/sys/class/hidraw/{os.path.basename(hidraw)}/device/uevent'
-            if os.path.exists(sysfs_path):
-                with open(sysfs_path, 'r') as f:
-                    content = f.read().lower()
-                    # Use constants for device matching
-                    if VENDOR_ID in content and PRODUCT_ID in content:
-                        return hidraw
-        except (IOError, PermissionError):
+            with open(uevent_path, 'r', encoding='ascii') as f:
+                ids = parse_hid_id(f.read())
+        except (OSError, UnicodeDecodeError):
             continue
+        if ids not in SUPPORTED_DEVICES:
+            continue
+        node = os.path.basename(os.path.dirname(os.path.dirname(uevent_path)))
+        index_text = node[len('hidraw'):]
+        index = int(index_text) if index_text.isdigit() else sys.maxsize
+        matches.append((index, node, ids))
+    matches.sort()
+    return [(f'/dev/{node}', ids) for _index, node, ids in matches]
+
+
+def find_hidraw_device(sysfs_root: str = '/sys/class/hidraw') -> Optional[str]:
+    """
+    Locate the hidraw device of a supported Magic Mouse on Bluetooth.
+
+    Only Bluetooth nodes are returned. For a USB-connected Magic Mouse 2 or
+    USB-C, hid-magicmouse does not turn on multitouch, so that node never
+    sends touch reports.
+    """
+    for path, (vendor, _product) in list_magic_mouse_hidraw(sysfs_root):
+        if vendor == BLUETOOTH_VENDOR_ID:
+            return path
     return None
 
 
@@ -785,7 +864,7 @@ def parse_touch(data: bytes, offset: int) -> Touch:
     """
     Parse 8 bytes of touch data into a Touch object.
 
-    Magic Mouse 2 touch data format (8 bytes per finger):
+    Magic Mouse 2 / USB-C touch data format (8 bytes per finger):
     - Byte 0: X position LSB
     - Byte 1: Y MSB (4 bits) + X MSB (4 bits)
     - Byte 2: Y position LSB
@@ -818,23 +897,25 @@ def parse_touch(data: bytes, offset: int) -> Touch:
 
 def parse_report(data: bytes) -> List[Touch]:
     """
-    Parse a complete HID report from the Magic Mouse 2.
+    Parse a complete HID touch report from a supported Magic Mouse.
 
     Report structure:
-    - 14 bytes header (mouse movement data)
+    - 14 bytes header, starting with report ID 0x12 (mouse movement data)
     - N * 8 bytes touch data (one block per detected finger)
 
+    The mouse sends other reports (battery, for example) on the same hidraw
+    node, so reports with a different ID are ignored.
     Only returns touches in active contact states (1-4).
     States 5-7 are lift/transitional and are filtered out.
     """
-    if len(data) < 14:
+    if len(data) < TOUCH_HEADER_SIZE or data[0] != TOUCH_REPORT_ID:
         return []
 
     touches = []
-    num_fingers = (len(data) - 14) // 8
+    num_fingers = (len(data) - TOUCH_HEADER_SIZE) // 8
 
     for i in range(num_fingers):
-        offset = 14 + (i * 8)
+        offset = TOUCH_HEADER_SIZE + (i * 8)
         if offset + 8 <= len(data):
             touch = parse_touch(data, offset)
             # Only include active contact states, filter lift/transitional
@@ -894,8 +975,14 @@ def process_touches(
     gesture_arbiter: TwoFingerGestureArbiter,
     gesture_emitter: GestureEmitter,
     key_sender=send_key,
+    features: Optional[Features] = None,
 ) -> Optional[str]:
-    """Route one HID sample to exactly one compatible gesture output path."""
+    """Route one HID sample to exactly one compatible gesture output path.
+
+    A gesture that is switched off still locks its contact sequence, so the
+    same touches cannot start a different gesture.
+    """
+    features = FEATURES if features is None else features
     scroll_emitter.emit(scroll_filter.update(touches))
     pinch = gesture_arbiter.update(touches)
     if pinch.reset_swipe:
@@ -903,28 +990,33 @@ def process_touches(
     if pinch.phase == "end":
         gesture_emitter.end()
 
-    if gesture_emitter.update_three_finger(touches) is True:
+    if gesture_emitter.update_three_finger(touches, emit=features.three_finger) is True:
         clear_gesture_tracking(state)
         return "three_finger_swipe" if len(touches) == 3 else None
 
     if pinch.phase == "begin":
         clear_gesture_tracking(state)
-        gesture_emitter.begin(pinch.scale)
-    elif pinch.phase == "update":
+        if features.pinch:
+            gesture_emitter.begin(pinch.scale)
+    elif pinch.phase == "update" and features.pinch:
         gesture_emitter.update(pinch.scale)
 
     if gesture_arbiter.mode == "pinch":
         return None
 
     gesture = detect_gesture(touches, state)
-    if gesture == "swipe_left":
+    if gesture in ("swipe_left", "swipe_right"):
         gesture_arbiter.lock_swipe()
-        if key_sender(KEY_RIGHT):
-            print("→ Forward")
-    elif gesture == "swipe_right":
-        gesture_arbiter.lock_swipe()
-        if key_sender(KEY_LEFT):
-            print("← Back")
+        forward = (gesture == "swipe_left") != features.swipe_reverse
+        if features.navigation:
+            # Log the finger direction too, so SWIPE_REVERSE can be checked
+            # from the journal.
+            fingers = "fingers right" if gesture == "swipe_right" else "fingers left"
+            suffix = " (reversed)" if features.swipe_reverse else ""
+            if forward and key_sender(KEY_RIGHT):
+                print(f"→ Forward [{fingers}{suffix}]")
+            elif not forward and key_sender(KEY_LEFT):
+                print(f"← Back [{fingers}{suffix}]")
     return gesture
 
 
@@ -1024,6 +1116,10 @@ def print_config() -> None:
     print(f"  SCROLL_LOCK_TIMEOUT= {SCROLL_LOCK_TIMEOUT} s")
     print(f"  SCROLL_ACCEL_MAX   = {SCROLL_ACCEL_MAX}x")
     print(f"  PINCH_THRESHOLD_MM = {PINCH_THRESHOLD_MM} mm")
+    print(f"  NAVIGATION_ENABLED = {FEATURES.navigation}")
+    print(f"  PINCH_ENABLED      = {FEATURES.pinch}")
+    print(f"  THREE_FINGER_ENABLED = {FEATURES.three_finger}")
+    print(f"  SWIPE_REVERSE      = {FEATURES.swipe_reverse}")
     print(f"  PINCH_DOMINANCE    = {PINCH_DOMINANCE}x")
     print(f"  DEBUG              = {DEBUG}")
     print()
@@ -1162,7 +1258,10 @@ def main() -> int:
             # Find device
             hidraw = find_hidraw_device()
             if not hidraw:
-                print(f"Magic Mouse not found, retrying in {reconnect_delay:.0f}s...")
+                if list_magic_mouse_hidraw():
+                    print("Magic Mouse is connected by USB only. Touch gestures need "
+                          "Bluetooth: unplug the cable or pair the mouse over Bluetooth.")
+                print(f"Bluetooth Magic Mouse not found, retrying in {reconnect_delay:.0f}s...")
                 time.sleep(reconnect_delay)
                 reconnect_delay = min(reconnect_delay * RECONNECT_DELAY_MULTIPLIER, RECONNECT_DELAY_MAX)
                 continue

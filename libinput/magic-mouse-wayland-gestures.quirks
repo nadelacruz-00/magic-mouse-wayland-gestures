@@ -1,0 +1,8 @@
+# The virtual gesture touchpad must keep working while a tablet-mode switch
+# (for example on a 2-in-1 or a tablet with a keyboard folio) reports tablet
+# mode. Without this, libinput suspends it as a built-in touchpad and drops
+# every pinch and three-finger gesture ("tablet-mode: suspending touchpad").
+[Magic Mouse Gesture Touchpad: no tablet-mode suspend]
+MatchName=Magic Mouse Gesture Touchpad
+MatchUdevType=touchpad
+ModelTabletModeNoSuspend=1

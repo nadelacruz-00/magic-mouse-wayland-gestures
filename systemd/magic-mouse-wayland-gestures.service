@@ -9,12 +9,15 @@ Wants=magic-mouse-wayland-gestures-ydotool.service
 Type=simple
 ExecStart=/usr/bin/python3 /opt/magic-mouse-wayland-gestures/magic_mouse_gestures.py
 Environment=YDOTOOL_SOCKET=%t/magic-mouse-wayland-gestures.sock
+# Without this, print() output stays in a buffer and never reaches the journal.
+Environment=PYTHONUNBUFFERED=1
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ProtectHome=true
+# ProtectHome=true also hides /run/user (%t), where the ydotool socket lives.
+ProtectHome=read-only
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true

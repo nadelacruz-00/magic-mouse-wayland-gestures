@@ -1,0 +1,9 @@
+{
+  "uuid": "magic-mouse-gestures@nadelacruz-00.github.io",
+  "name": "Magic Mouse Gestures",
+  "description": "Turn the Magic Mouse gestures daemon on and off from Quick Settings, and change its scroll, pinch and swipe settings.",
+  "shell-version": ["50"],
+  "settings-schema": "org.gnome.shell.extensions.magic-mouse-gestures",
+  "url": "https://github.com/nadelacruz-00/magic-mouse-gestures",
+  "version-name": "1.0"
+}

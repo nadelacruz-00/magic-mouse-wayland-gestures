@@ -60,7 +60,7 @@ Publishable Magic Mouse 2 Wayland integration: kernel pointer/buttons/middle cli
 - V24: Automated tests cover middle-click configuration/order, pinch capability isolation, threshold/dominance, slot lifecycle, scale direction, finger-count isolation, and pinch-vs-swipe locking. Live verification checks `BTN_MIDDLE`, libinput `pointer gesture`, active service, and clean logs.
 - V25: Installer installs and reloads its exact udev rules before uinput preflight, but changes neither live nor persistent kernel scroll ownership until both virtual devices pass. It never requires membership in broad `input` group.
 - V26: Installer owns a uniquely named modprobe file and registers rollback before any kernel setting changes. Every later failure restores native live scroll and removes the project-owned persistent config; it never overwrites a generic user config.
-- V27: Bluetooth reprobe targets only an unambiguous paired device whose name contains `Magic Mouse`; it never falls back to an arbitrary connected mouse. Missing or ambiguous matches require manual power-cycle guidance.
+- V27: Bluetooth reprobe targets only an unambiguous paired device whose Bluetooth Modalias is a supported Magic Mouse (`v004Cp0269` or `v004Cp0323`), so a renamed mouse still matches; it never falls back to an arbitrary connected mouse. Missing or ambiguous matches require manual power-cycle guidance.
 - V28: Udev grants the active local session only the required exact Magic Mouse 2 hidraw and uinput access. No project rule uses `MODE=0666`.
 - V29: Navigation uses a project-specific keyboard-only ydotoold and socket, never overrides the shared `ydotool.service`; uninstall removes only explicit project-owned paths/services, restores native live scroll and default middle-click state, and contains no recursive deletion.
 - V30: Public metadata consistently names `magic-mouse-wayland-gestures`, targets `Salacfrantisek`, preserves Breno Perucchi's MIT copyright, credits inspiration without claiming copied GPL/kernel code, documents the tested hardware boundary, and has no PyPI publish path until system assets can be packaged correctly.
@@ -74,6 +74,12 @@ Publishable Magic Mouse 2 Wayland integration: kernel pointer/buttons/middle cli
 - V38: Three-finger virtual Y translation is inverted against Magic Mouse raw Y so physical up matches the tested GNOME touchpad up gesture. This conversion changes neither V16 one-finger scroll signs nor V10 two-finger Back/Forward mapping; horizontal three-finger direction is unchanged.
 - V39: The project udev rule sorts before systemd `73-seat-late.rules`, so the standard `uaccess` builtin sees the exact Magic Mouse tag on first device creation. Upgrade removes the obsolete late `99-` rule.
 - V40: The main service is enabled under and stopped with `graphical-session.target`; a lingering user manager cannot start the hidraw/uinput/ydotool pipeline before a local graphical login.
+- V41: Device set is exactly `{004C:0269, 05AC:0269, 004C:0323, 05AC:0323}` matched against hidraw `HID_ID`; udev grants only `0005:004C:0269`, `0005:004C:0323`, `0003:05AC:0323`. Product `0323` stays marked untested until a physical test passes.
+- V42: `NAVIGATION_ENABLED`, `PINCH_ENABLED`, `THREE_FINGER_ENABLED` (default on) and `SWIPE_REVERSE` (default off) gate only their own gesture; one-finger scroll has no switch because kernel scroll is off. A disabled gesture still locks its contact sequence the same way.
+- V43: Installer loads `hid_magicmouse` (modprobe) before any change and stops with a pointer to `kernel/build-module.sh` if its parameters are still absent; it never installs userspace scroll while kernel scroll stays on. The out-of-tree module is a separate manual step, so V17 still holds for the installer.
+- V44: Uninstall removes the project-owned GNOME extension drop-in `50-gnome-extension.conf` and its folder only if empty, then reloads the user manager; no recursive deletion (V29).
+- V45: The installer owns only a marked block (`# BEGIN/END magic-mouse-wayland-gestures`) in `/etc/libinput/local-overrides.quirks` with `ModelTabletModeNoSuspend=1` for "Magic Mouse Gesture Touchpad", so a tablet-mode switch cannot suspend the virtual touchpad. Install is idempotent and keeps other quirks; rollback restores the previous file; uninstall removes only the block and deletes the file only when it is left empty.
+- V46: Both units use `ProtectHome=read-only` (not `true`, which hides `/run/user`); the ydotool unit has `ReadWritePaths=%t` so ydotoold can create its socket. The main unit sets `PYTHONUNBUFFERED=1`.
 
 §T
 
@@ -85,6 +91,7 @@ T4|x|Prepare clean public derivative with least-privilege transactional install,
 T5|x|Handle delayed boot-time uinput ACL without traceback or service restart|V11,V23,V24,V29,V31,V32,V33,I.magic_mouse_gestures.py,I.systemd/magic-mouse-wayland-gestures.service,I.systemd/magic-mouse-wayland-gestures-ydotool.service,I.tests
 T6|x|Add native three-finger GNOME workspace and overview gestures on Magic Mouse 2|V1,V3,V9,V10,V18,V22,V23,V24,V31,V34,V35,V36,V37,V38,I.magic_mouse_gestures.py,I./dev/uinput,I.python3-evdev,I.tests,I.README.md
 T7|x|Make Back/Forward boot lifecycle independent of linger startup and late udev tagging|V28,V29,V32,V33,V39,V40,I.udev/70-magic-mouse-wayland-gestures.rules,I.systemd/magic-mouse-wayland-gestures.service,I.install.sh,I.uninstall.sh,I.tests
+T8|~|Port to Magic Mouse USB-C on a kernel without hid_magicmouse: ID set, feature switches, module build, installer driver check, extension drop-in cleanup; physical 0323 test pending|V29,V41,V42,V43,V44,I.magic_mouse_gestures.py,I.udev/70-magic-mouse-wayland-gestures.rules,I.install.sh,I.uninstall.sh,I.tests,I.README.md
 
 §B
 

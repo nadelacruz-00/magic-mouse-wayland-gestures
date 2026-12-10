@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  One key per daemon setting. The extension writes them to a systemd drop-in
+  as environment variables (see service.js). Defaults and lower bounds match
+  magic_mouse_gestures.py.
+-->
+<schemalist>
+  <schema id="org.gnome.shell.extensions.magic-mouse-gestures" path="/org/gnome/shell/extensions/magic-mouse-gestures/">
+
+    <key name="scroll-speed" type="i">
+      <default>22</default>
+      <range min="0" max="63"/>
+      <summary>Scroll speed</summary>
+      <description>Higher is faster (SCROLL_SPEED)</description>
+    </key>
+    <key name="scroll-lock-ratio" type="d">
+      <default>1.5</default>
+      <range min="1.0" max="5.0"/>
+      <summary>Scroll axis lock ratio</summary>
+      <description>How much one axis must lead before scrolling locks to it (SCROLL_LOCK_RATIO)</description>
+    </key>
+    <key name="scroll-lock-timeout" type="d">
+      <default>0.25</default>
+      <range min="0.0" max="2.0"/>
+      <summary>Scroll axis lock timeout</summary>
+      <description>Seconds the axis lock is kept after scrolling stops (SCROLL_LOCK_TIMEOUT)</description>
+    </key>
+    <key name="scroll-accel-max" type="d">
+      <default>2.3</default>
+      <range min="1.0" max="5.0"/>
+      <summary>Maximum scroll acceleration</summary>
+      <description>Highest speed-up for fast scrolling (SCROLL_ACCEL_MAX)</description>
+    </key>
+    <key name="pinch-threshold-mm" type="d">
+      <default>2.0</default>
+      <range min="0.1" max="10.0"/>
+      <summary>Pinch threshold</summary>
+      <description>Millimetres the fingers must spread or close before a pinch starts (PINCH_THRESHOLD_MM)</description>
+    </key>
+    <key name="pinch-dominance" type="d">
+      <default>1.3</default>
+      <range min="1.0" max="5.0"/>
+      <summary>Pinch dominance</summary>
+      <description>How much pinching must lead scrolling to count as a pinch (PINCH_DOMINANCE)</description>
+    </key>
+    <key name="swipe-threshold" type="i">
+      <default>200</default>
+      <range min="50" max="1500"/>
+      <summary>Swipe threshold</summary>
+      <description>Minimum horizontal movement for a swipe (SWIPE_THRESHOLD)</description>
+    </key>
+    <key name="swipe-vertical-max" type="i">
+      <default>150</default>
+      <range min="20" max="1000"/>
+      <summary>Swipe vertical maximum</summary>
+      <description>Maximum vertical movement during a swipe (SWIPE_VERTICAL_MAX)</description>
+    </key>
+    <key name="swipe-time-max" type="d">
+      <default>0.5</default>
+      <range min="0.1" max="2.0"/>
+      <summary>Swipe time maximum</summary>
+      <description>Maximum swipe duration in seconds (SWIPE_TIME_MAX)</description>
+    </key>
+    <key name="swipe-velocity-min" type="i">
+      <default>200</default>
+      <range min="0" max="5000"/>
+      <summary>Swipe minimum velocity</summary>
+      <description>Minimum horizontal speed for a swipe (SWIPE_VELOCITY_MIN)</description>
+    </key>
+
+    <key name="navigation-enabled" type="b">
+      <default>true</default>
+      <summary>Back and forward swipes</summary>
+      <description>Two-finger horizontal swipes go back and forward (NAVIGATION_ENABLED)</description>
+    </key>
+    <key name="pinch-enabled" type="b">
+      <default>true</default>
+      <summary>Pinch zoom</summary>
+      <description>Two-finger pinch zooms (PINCH_ENABLED)</description>
+    </key>
+    <key name="three-finger-enabled" type="b">
+      <default>true</default>
+      <summary>Three-finger gestures</summary>
+      <description>Three-finger swipes for workspaces and overview (THREE_FINGER_ENABLED)</description>
+    </key>
+    <key name="swipe-reverse" type="b">
+      <default>false</default>
+      <summary>Reverse swipe direction</summary>
+      <description>Swap the direction of back and forward swipes (SWIPE_REVERSE)</description>
+    </key>
+    <key name="debug" type="b">
+      <default>false</default>
+      <summary>Debug log</summary>
+      <description>The daemon writes debug messages to the journal (DEBUG)</description>
+    </key>
+  </schema>
+</schemalist>

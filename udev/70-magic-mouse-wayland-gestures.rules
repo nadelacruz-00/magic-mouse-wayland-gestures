@@ -1,7 +1,11 @@
-# Magic Mouse 2 (Bluetooth 004C:0269): raw touch reports for active session.
+# Magic Mouse raw touch reports for the active session:
+#   Magic Mouse 2 (Bluetooth 004C:0269)
+#   Magic Mouse USB-C (Bluetooth 004C:0323, USB 05AC:0323)
 # Keep this file lexically before systemd's 73-seat-late.rules so its uaccess
 # builtin sees the tag and grants the active desktop user an ACL.
 SUBSYSTEM=="hidraw", KERNELS=="0005:004C:0269.*", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="0005:004C:0323.*", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="0003:05AC:0323.*", MODE="0660", TAG+="uaccess"
 
 # The service creates deliberately limited scroll and pinch devices via uinput.
 # uinput can synthesize input, so grant it only to the active local session.

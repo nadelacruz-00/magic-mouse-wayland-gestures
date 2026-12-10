@@ -7,7 +7,118 @@ touchpad-style pinch zoom, and GNOME three-finger navigation.
 > [!IMPORTANT]
 > This is an experimental desktop integration, not a kernel driver. The first
 > public release supports only the Bluetooth Magic Mouse 2 identified as
-> `004C:0269`. Read the tested-platform and security notes before installing.
+> `004C:0269`. This port also accepts the Magic Mouse USB-C (`0323`), which is
+> untested; see the next section. Read the tested-platform and security notes before installing.
+
+## This port: Magic Mouse USB-C on a kernel without hid_magicmouse
+
+This fork of
+[`Salacfrantisek/magic-mouse-wayland-gestures`](https://github.com/Salacfrantisek/magic-mouse-wayland-gestures)
+targets an aarch64 tablet with Ubuntu 26.04, GNOME Shell 50.1 on Wayland, a
+custom kernel (`7.3.6-sm8750-themojoman`) and an Apple Magic Mouse USB-C.
+
+> [!WARNING]
+> Product `0323` (Magic Mouse USB-C) is **not tested** by the upstream author
+> and is **not yet tested on this machine**. The ID is accepted because the
+> USB-C mouse uses the same touch report layout as the Magic Mouse 2, but treat
+> it as experimental until a physical test passes.
+
+### Supported device IDs
+
+| Mouse | Connection | HID identity (bus:vendor:product) |
+|---|---|---|
+| Magic Mouse 2 (Lightning) | Bluetooth | `0005:004C:0269` (tested upstream) |
+| Magic Mouse 2 (Lightning) | USB | vendor `05AC`, product `0269` (no touch reports over USB) |
+| Magic Mouse USB-C | Bluetooth | `0005:004C:0323` (untested) |
+| Magic Mouse USB-C | USB | `0003:05AC:0323` (no touch reports over USB) |
+
+The udev rule grants hidraw access for `0005:004C:0269`, `0005:004C:0323` and
+`0003:05AC:0323`. The daemon opens only a hidraw node whose `HID_ID` matches one
+of these IDs exactly, and it accepts only touch reports with report ID `0x12`.
+
+Touch gestures work over **Bluetooth only**. For a USB-connected Magic Mouse 2
+or USB-C, `hid-magicmouse` does not turn on multitouch, so the USB hidraw node
+sends no touch reports. The daemon therefore opens only a Bluetooth (`004C`)
+node. If it finds only a USB node, it logs that touch gestures need Bluetooth
+and keeps looking. When more than one node matches, it takes the lowest node
+number (`hidraw2` before `hidraw10`).
+
+### Kernel module: `kernel/build-module.sh`
+
+The running kernel is built without `CONFIG_HID_MAGICMOUSE`, so the
+`hid_magicmouse` driver (pointer, buttons, middle click and the scroll
+parameters this project changes) is not available. `kernel/build-module.sh`
+builds `hid-magicmouse.ko` out of tree from the kernel source tree that built
+the running kernel and installs it to `/lib/modules/$(uname -r)/updates/`.
+See [`kernel/README.md`](kernel/README.md).
+
+- Rebuild and reinstall the module after **every** kernel update. A module
+  for another kernel release does not load.
+- `kernel/build-module.sh --remove` removes the `updates/` copy.
+- `CONFIG_HID_MAGICMOUSE=m` was added to the kernel's `extra.config`, so future
+  kernel packages should ship the driver. When they do, the script builds
+  nothing; if an `updates/` copy still exists, it tells you to remove it.
+
+`install.sh` now checks for the driver before it changes anything. If
+`/sys/module/hid_magicmouse/parameters` is absent, it tries
+`sudo modprobe hid_magicmouse`. If the driver is still absent, the installer
+stops with an error that points to `kernel/build-module.sh`. Without this check
+the kernel would keep its own scroll on while the service also adds userspace
+scroll.
+
+### Requirements for this port
+
+- `python3-evdev` (`sudo apt install python3-evdev`). The installer stops if
+  `import evdev` fails.
+- The `hid_magicmouse` module (in-tree or from `kernel/build-module.sh`).
+
+### Feature switches
+
+These environment variables turn whole features on or off. Values `1`, `true`,
+`yes` and `on` enable; `0`, `false`, `no` and `off` disable.
+
+| Environment variable | Default | Meaning |
+|---|---:|---|
+| `NAVIGATION_ENABLED` | `true` | Two-finger Back/Forward |
+| `PINCH_ENABLED` | `true` | Two-finger pinch zoom |
+| `THREE_FINGER_ENABLED` | `true` | Three-finger GNOME workspace/overview gestures |
+| `SWIPE_REVERSE` | `false` | Swap the Back/Forward direction |
+
+Set them in a systemd drop-in, as shown in [Configuration](#configuration).
+
+### Tablets with a tablet-mode switch
+
+libinput treats the virtual "Magic Mouse Gesture Touchpad" as a built-in
+touchpad. On a tablet or 2-in-1 that reports tablet mode (here the
+`erhai Tablet Mode Switch`), libinput then suspends it, and every pinch and
+three-finger gesture is dropped. `libinput debug-events --verbose` shows
+`tablet-mode: suspending touchpad`. The installer therefore adds a
+`ModelTabletModeNoSuspend=1` quirk for that device to
+`/etc/libinput/local-overrides.quirks`, between `# BEGIN/END
+magic-mouse-wayland-gestures` marker lines, and the uninstaller removes only
+that block. GNOME Shell reads quirks when the session starts: log out and back
+in after the first install.
+
+### Service hardening and the ydotool socket
+
+`ProtectHome=true` also hides `/run/user`, where the private ydotoold socket
+lives, so ydotoold failed with `failed to bind socket: Permission denied` and
+Back/Forward never worked. Both units use `ProtectHome=read-only`; the ydotool
+unit adds `ReadWritePaths=%t`. The main unit sets `PYTHONUNBUFFERED=1` so its
+messages reach the journal.
+
+### GNOME extension
+
+The `gnome-extension/` folder contains a GNOME Shell extension to change these
+settings. The service has `ProtectHome=true` and cannot read `~/.config`, so
+the extension gives the values to the daemon through a systemd drop-in,
+`~/.config/systemd/user/magic-mouse-wayland-gestures.service.d/50-gnome-extension.conf`.
+The daemon reads them when the user service starts again. See the extension's
+own files for details. `uninstall.sh` removes that drop-in file (and
+the drop-in folder only if it is then empty) and reloads systemd.
+
+The MIT notice of the upstream projects is kept; see
+[Credits and provenance](#credits-and-provenance).
 
 ## Features
 
@@ -55,8 +166,9 @@ newer USB-C Magic Mouse revisions are not yet claimed as supported.
 
 ## What gets changed
 
-The mouse firmware is not modified. No out-of-tree or DKMS mouse driver is
-installed. The project changes only these host-side pieces:
+The mouse firmware is not modified. The installer installs no out-of-tree or
+DKMS mouse driver. (In this port, `kernel/build-module.sh` is a separate,
+manual step for kernels that lack the in-tree driver.) The project changes only these host-side pieces:
 
 | Layer | Change |
 |---|---|
